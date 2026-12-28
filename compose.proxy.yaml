@@ -6,20 +6,26 @@ services:
   proxy-controller:
     profiles: [proxy-control]
     build:
-      context: ${VC_RESEARCH_PATH:-/opt/vc_research}
+      context: .
       target: proxy-controller
     # The existing host v2rayA panel listens only on loopback.
     network_mode: host
     extra_hosts:
       - "host.docker.internal:127.0.0.1"
     environment:
-      REDIS_URL: redis://127.0.0.1:16379/0
+      REDIS_URL: ${PROXY_CONTROLLER_REDIS_URL:-redis://127.0.0.1:16379/0}
       OPENAI_PROXY_URL: ${OPENAI_PROXY_URL:-socks5://host.docker.internal:20170}
       V2RAYA_API_URL: http://127.0.0.1:2017/api/
     secrets: [v2raya_credentials]
     depends_on: [redis]
     init: true
     restart: unless-stopped
+    stop_grace_period: 90s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
 
 secrets:
   v2raya_credentials:

@@ -1,7 +1,5 @@
-"""OpenAI admission protocol for the VC Research v2rayA controller."""
+"""Coordinate OpenAI requests with the local v2rayA controller via Redis."""
 
-import hashlib
-import json
 import logging
 import threading
 import time
@@ -11,9 +9,10 @@ from uuid import uuid4
 import redis
 
 from researcher.config import settings
+from researcher.v2raya import fingerprint
 
 log = logging.getLogger(__name__)
-PREFIX = "vc:proxy:"
+PREFIX = "researcher:proxy:"
 LEASE_SECONDS = 120
 WAIT_SECONDS = 12
 RECOVERY_DEMAND_SECONDS = 300
@@ -68,7 +67,7 @@ def openai_operation():
     if not settings.openai_proxy_url:
         raise ProxyUnavailable()
 
-    route = hashlib.sha256(settings.openai_proxy_url.encode()).hexdigest()
+    route = fingerprint(settings.openai_proxy_url)
     operation_id = uuid4().hex
     demand_key = PREFIX + "demand:" + operation_id
     inflight_key = PREFIX + "inflight"
@@ -78,7 +77,7 @@ def openai_operation():
     heartbeat = None
     with _connection() as client:
         try:
-            client.set(demand_key, json.dumps(["openai"]), ex=LEASE_SECONDS)
+            client.set(demand_key, "1", ex=LEASE_SECONDS)
             deadline = time.monotonic() + WAIT_SECONDS
             while True:
                 now = time.time()

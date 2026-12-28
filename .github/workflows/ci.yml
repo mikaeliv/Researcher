@@ -14,4 +14,5 @@ jobs:
       - run: ruff check src tests scripts
       - run: pytest -q
       - run: docker build -t researcher:ci .
-
+      - run: docker build --target proxy-controller -t researcher:proxy-ci .
+      - run: docker run --rm --entrypoint /usr/local/bin/v2raya_core researcher:proxy-ci version

@@ -23,11 +23,11 @@ def test_openai_registration_cleans_up_and_requests_recovery_on_timeout(monkeypa
     else:
         with pytest.raises(ProxyUnavailable), openai_operation():
             pytest.fail("request admitted on an unavailable route")
-        client.set.assert_any_call("vc:proxy:wanted:openai", "1", ex=300)
+        client.set.assert_any_call(proxy_control.PREFIX + "wanted:openai", "1", ex=300)
 
     demand_key = client.set.call_args_list[0].args[0]
-    assert demand_key.startswith("vc:proxy:demand:")
-    client.zrem.assert_called_once_with("vc:proxy:inflight", demand_key.rsplit(":", 1)[1])
+    assert demand_key.startswith(proxy_control.PREFIX + "demand:")
+    client.zrem.assert_called_once_with(proxy_control.PREFIX + "inflight", demand_key.rsplit(":", 1)[1])
     client.delete.assert_called_once_with(demand_key)
 
 
