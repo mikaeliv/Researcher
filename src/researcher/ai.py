@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from researcher.config import settings
 from researcher.models import AiUsage
+from researcher.proxy_control import ProxyUnavailable, openai_operation, report_connection_failure
 
 
 class Classification(StrEnum):
@@ -59,15 +60,31 @@ def _post(endpoint: str, payload: dict) -> dict:
     if settings.openai_proxy_url:
         client_kwargs["proxy"] = settings.openai_proxy_url
 
-    with httpx.Client(**client_kwargs) as http:
-        resp = http.post(
-            "https://api.openai.com/v1/" + endpoint,
-            headers={
-                "Authorization": "Bearer " + settings.openai_api_key,
-                "Content-Type": "application/json",
-            },
-            json=payload,
-        )
+    if settings.proxy_control_enabled:
+        client_kwargs["trust_env"] = False
+
+    for attempt in range(2):
+        with openai_operation() as operation:
+            try:
+                with httpx.Client(**client_kwargs) as http:
+                    resp = http.post(
+                        "https://api.openai.com/v1/" + endpoint,
+                        headers={
+                            "Authorization": "Bearer " + settings.openai_api_key,
+                            "Content-Type": "application/json",
+                        },
+                        json=payload,
+                    )
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError):
+                if operation is None:
+                    raise
+                report_connection_failure(operation)
+                if attempt:
+                    raise ProxyUnavailable() from None
+                continue
+            except httpx.TransportError:
+                report_connection_failure(operation)
+                raise
 
         # Важно: сохраняем тело ответа OpenAI в ошибке,
         # чтобы при 400/403/429 сразу видеть настоящую причину.

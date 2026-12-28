@@ -1,8 +1,11 @@
+from contextlib import contextmanager
 from unittest.mock import MagicMock, Mock
 
+import httpx
 import pytest
 
 from researcher import ai
+from researcher.proxy_control import ProxyUnavailable
 
 
 def test_post_configures_optional_proxy(monkeypatch):
@@ -20,6 +23,55 @@ def test_post_configures_optional_proxy(monkeypatch):
 
         assert ai._post("responses", {}) == {"ok": True}
         client_factory.assert_called_once_with(**expected_kwargs)
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected_error", "requests"),
+    [
+        (httpx.ConnectError("TLS failed"), None, 2),
+        (httpx.ReadTimeout("result unknown"), httpx.ReadTimeout, 1),
+        (httpx.Response(403, json={"error": {"code": "denied"}}), RuntimeError, 1),
+    ],
+)
+def test_controlled_post_reacquires_admission_only_for_connection_failure(
+    monkeypatch, failure, expected_error, requests,
+):
+    monkeypatch.setattr(ai.settings, "openai_api_key", "test-key")
+    monkeypatch.setattr(ai.settings, "openai_proxy_url", "socks5://proxy:1080")
+    monkeypatch.setattr(ai.settings, "proxy_control_enabled", True)
+    leases = []
+
+    @contextmanager
+    def admission():
+        leases.append(object())
+        yield leases[-1]
+
+    report = Mock()
+    monkeypatch.setattr(ai, "openai_operation", admission)
+    monkeypatch.setattr(ai, "report_connection_failure", report)
+    client = MagicMock()
+    post = client.__enter__.return_value.post
+    post.side_effect = [failure, httpx.Response(200, json={"ok": True})]
+    monkeypatch.setattr(ai.httpx, "Client", Mock(return_value=client))
+
+    if expected_error:
+        with pytest.raises(expected_error):
+            ai._post("responses", {})
+    else:
+        assert ai._post("responses", {}) == {"ok": True}
+    assert len(leases) == post.call_count == requests
+    assert report.call_count == (0 if isinstance(failure, httpx.Response) else 1)
+
+
+def test_missing_proxy_admission_prevents_api_call(monkeypatch):
+    monkeypatch.setattr(ai.settings, "openai_api_key", "test-key")
+    monkeypatch.setattr(ai, "openai_operation", Mock(side_effect=ProxyUnavailable))
+    client = Mock()
+    monkeypatch.setattr(ai.httpx, "Client", client)
+
+    with pytest.raises(ProxyUnavailable):
+        ai._post("responses", {})
+    client.assert_not_called()
 
 
 def test_same_problem_uses_structured_output_and_records_usage(monkeypatch):

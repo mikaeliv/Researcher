@@ -35,6 +35,53 @@
 3. Для обновления используйте ручной workflow `Deploy` либо на сервере `git pull --ff-only origin main` и `docker compose up -d --build`. `migrate` применяет новые миграции перед запуском API и воркера. Перед несовместимой миграцией сделайте дамп и проверьте план отката.
 4. Проверяйте ошибки в логах после обновления, квоты источников и счёт API-провайдера. Добавьте внешний мониторинг доступности VPS и отдельное оповещение о падении `worker` и `beat`.
 
+## Восстановление SOCKS-маршрута OpenAI
+
+На Linux VPS прокси уже работает на хосте. Панель v2rayA слушает `127.0.0.1:2017`, SOCKS слушает порт `20170`. `compose.proxy.yaml` подключает существующий контроллер из VC Research к этой панели и к Redis Researcher. Контроллер использует имеющуюся подписку, проверяет кандидат перед переключением и перепроверяет рабочий маршрут. При затяжном отказе он обновляет выбранную подписку через v2rayA. Используйте версию контроллера VC Research с изменением `74e1ff5` (обновление подписки после трёх минут отказа).
+
+Перед активацией убедитесь, что этим экземпляром v2rayA управляет только один контроллер. Переключение меняет группу `proxy` и может кратковременно прервать соединения других клиентов этого SOCKS-порта. Доступ к API должен соответствовать условиям OpenAI для поддерживаемых регионов. [Регионы OpenAI API](https://developers.openai.com/api/docs/supported-countries)
+
+1. Разместите проверенный checkout VC Research на VPS. Контроллер собирается из его `Dockerfile` с целью `proxy-controller`.
+2. Создайте `/opt/researcher-proxy/controller.json` вне checkout, с правами `600` и владельцем UID 10001. Заполните `token` либо `username` и `password` локальной панели, а `subscription` задайте точным именем импортированной подписки. При единственной подписке имя можно опустить. Контроллеру не требуется ключ OpenAI.
+3. В `/opt/researcher/.env` задайте указанные ниже значения. `COMPOSE_FILE` нужен и штатному деплою, чтобы он сохранял доступ контроллера к Redis через loopback.
+
+   ```dotenv
+   COMPOSE_FILE=compose.yaml:compose.proxy.yaml
+   VC_RESEARCH_PATH=/opt/vc_research
+   OPENAI_PROXY_URL=socks5://host.docker.internal:20170
+   PROXY_CONTROL_ENABLED=false
+   ```
+
+4. Запустите контроллер в согласованное окно. Compose добавит Redis порт `127.0.0.1:16379` и может пересоздать его контейнер. Контроллер видит локальную панель через сеть хоста.
+
+   ```bash
+   cd /opt/researcher
+   docker compose stop -t 90 worker
+   docker compose --profile proxy-control up -d --build proxy-controller
+   docker compose logs --tail 50 proxy-controller
+   ```
+
+5. Задайте `PROXY_CONTROL_ENABLED=true` в `.env` и пересоберите worker. Если ранее был запущен dry-run, дождитесь его завершения или остановите его перед активацией. Затем запросите проверку рабочего маршрута без вызова модели.
+
+   ```bash
+   docker compose up -d --build worker
+   docker compose exec -T worker python - <<'PY'
+   from researcher.config import settings
+   from researcher.proxy_control import openai_operation
+
+   if not settings.proxy_control_enabled:
+       raise SystemExit("PROXY_CONTROL_ENABLED is off")
+   with openai_operation():
+       print("OpenAI proxy ready")
+   PY
+   ```
+
+   Если допуск ещё закрыт, проверьте `docker compose logs --tail 80 proxy-controller`. Контроллер продолжит поиск маршрута после истечения ожидания клиента. Повторите проверку после сообщения `proxy_switched` или после восстановления текущего узла. `OpenAI proxy ready` подтверждает сетевой маршрут. Для проверки API-аккаунта и модели нужен отдельный вызов с ними.
+
+При недоступности прокси новые публикации ждут следующего штатного цикла обработки. Dry-run останавливается с явной ошибкой доступности, чтобы частичный результат не выглядел завершённым. Повтор HTTP-запроса внутри клиента допускается один раз после ошибки установления соединения и после нового допуска контроллера. При HTTP 403 или ошибке чтения ответа клиент сразу возвращает исходную ошибку.
+
+Для отката задайте `PROXY_CONTROL_ENABLED=false`, пересоздайте worker и остановите `proxy-controller`. Контроллер не восстанавливает автоматически узел, который был выбран до его запуска.
+
 ## Ожидаемые затраты
 
 - VPS: приблизительно $12–25/мес., зависит от провайдера и региона.

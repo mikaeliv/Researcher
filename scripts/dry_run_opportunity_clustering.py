@@ -27,6 +27,7 @@ from researcher.opportunities import (
     summarize_opportunity,
     validate_opportunity,
 )
+from researcher.proxy_control import ProxyUnavailable
 
 logger = logging.getLogger(__name__)
 CACHE_VERSION = 1
@@ -266,6 +267,8 @@ def simulate(clusters: list[ClusterItem], cache: Path | None = None, max_ai_usd:
             for cluster in clusters:
                 try:
                     item = prepare_cluster(db, cluster, cache, call)
+                except ProxyUnavailable:
+                    raise
                 except Exception:
                     stats["profile_errors"] += 1
                     logger.exception("Profile unavailable for Cluster %s; skipped", cluster.id)
@@ -301,6 +304,8 @@ def simulate(clusters: list[ClusterItem], cache: Path | None = None, max_ai_usd:
                     try:
                         match = call(same_opportunity, db, item.profile, opportunity.profile)
                         diagnostic.match = match
+                    except ProxyUnavailable:
+                        raise
                     except Exception as exc:
                         diagnostic.error = str(exc)
                         stats["errors"] += 1
@@ -320,6 +325,8 @@ def simulate(clusters: list[ClusterItem], cache: Path | None = None, max_ai_usd:
                         fitted, removed, validation = fit_opportunity(
                             db, [*opportunity.members, incoming], stats, call,
                         )
+                    except ProxyUnavailable:
+                        raise
                     except Exception as exc:
                         stats["validation_errors"] += 1
                         rejected.append(RejectedCandidate(cluster.id, ids, distance, match,
@@ -349,6 +356,8 @@ def simulate(clusters: list[ClusterItem], cache: Path | None = None, max_ai_usd:
                     fitted, removed, _ = fit_opportunity(
                         db, opportunity.members, stats, call, opportunity,
                     )
+                except ProxyUnavailable:
+                    raise
                 except Exception:
                     stats["validation_errors"] += 1
                     logger.exception("Final Opportunity validation failed; splitting into singletons")
@@ -368,6 +377,8 @@ def simulate(clusters: list[ClusterItem], cache: Path | None = None, max_ai_usd:
                            for field, value in fitted.profile.model_dump().items()):
                         fitted.summary = None
                         raise ValueError("Final summary changed validated Opportunity semantics")
+                except ProxyUnavailable:
+                    raise
                 except Exception:
                     stats["summary_errors"] += 1
                     logger.exception("Final Opportunity summary unavailable")
@@ -495,9 +506,12 @@ def main() -> None:
     except ValueError as exc:
         parser.error(str(exc))
     print(f"Clusters selected: {len(clusters)}")
-    opportunities, stats, rejected, cross_source_candidates = simulate(
-        clusters, None if args.no_cache else args.cache, args.max_ai_usd,
-    )
+    try:
+        opportunities, stats, rejected, cross_source_candidates = simulate(
+            clusters, None if args.no_cache else args.cache, args.max_ai_usd,
+        )
+    except ProxyUnavailable as exc:
+        parser.exit(1, f"Dry-run interrupted: {exc}\n")
     print_report(opportunities, stats, rejected, cross_source_candidates)
 
 

@@ -11,6 +11,7 @@ from researcher.config import settings
 from researcher.db import SessionLocal
 from researcher.models import Cluster, Publication, Source, Stage
 from researcher.pipeline import eligible, ingest, process
+from researcher.proxy_control import ProxyUnavailable
 from researcher.telegram import publish
 
 log = logging.getLogger(__name__)
@@ -82,6 +83,9 @@ def process_one(pub_id: int) -> None:
             return
         try:
             process(db, pub)
+        except ProxyUnavailable as exc:
+            db.rollback()
+            log.warning("AI processing paused: %s", exc)
         except RuntimeError as exc:
             db.rollback()
             # Нехватка бюджета или ключа — проблема конфигурации, а не

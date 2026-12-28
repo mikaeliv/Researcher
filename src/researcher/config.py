@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     openai_model: str = "gpt-5.6-luna"
     openai_embedding_model: str = "text-embedding-3-small"
     openai_proxy_url: str = ""
+    proxy_control_enabled: bool = False
     # Размерность должна совпадать с Vector(1536) в модели и миграции.
     embedding_dimensions: int = 1536
     telegram_bot_token: str = ""
